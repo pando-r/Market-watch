@@ -6,6 +6,14 @@
 3. 分层可换 —— 数据源 / 规则 / 推送渠道互不认识，任一层可单独替换。
 """
 
-__version__ = "0.1.0"
+from importlib.metadata import PackageNotFoundError, version
+
+# 版本号只有一个来源：pyproject.toml。
+# 真踩过：这里硬编码 "0.1.0"，而 pyproject 已经升到 0.1.1，
+# 于是 `mw --version` 一直显示旧版本，排查问题时白绕一圈。
+try:
+    __version__ = version("market-watch")
+except PackageNotFoundError:  # 未安装（比如直接从源码目录跑）
+    __version__ = "0.0.0+unknown"
 
 __all__ = ["__version__"]
