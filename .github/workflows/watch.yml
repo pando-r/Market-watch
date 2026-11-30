@@ -49,15 +49,41 @@ jobs:
           python-version: "3.12"
           cache: pip
 
+      - name: Preflight
+        id: preflight
+        # 没配 Secrets 就跑，会一天失败 28 次、发 28 封失败邮件，
+        # 结果必然是用户把仓库通知整个关掉 —— 那时候真失败也被忽略了。
+        # 所以缺配置时跳过本轮并给一条 warning，而不是让 job 失败。
+        env:
+          MW_CONFIG_YAML: ${{ secrets.MW_CONFIG_YAML }}
+          MW_SMTP_PASSWORD: ${{ secrets.MW_SMTP_PASSWORD }}
+        run: |
+          missing=""
+          if [ -z "$MW_CONFIG_YAML" ] && [ ! -f config.ci.yaml ]; then
+            missing="$missing MW_CONFIG_YAML"
+          fi
+          if [ -z "$MW_SMTP_PASSWORD" ]; then
+            missing="$missing MW_SMTP_PASSWORD"
+          fi
+          if [ -n "$missing" ]; then
+            echo "::warning::未配置 secrets:$missing —— 本轮跳过。配置方法见 README 的「GitHub Actions」章节"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install
+        if: steps.preflight.outputs.ready == 'true'
         run: pip install -e ".[tz]"
 
       - name: Restore state
+        if: steps.preflight.outputs.ready == 'true'
         # 关键一步：不恢复 state 的话，冷却和每日上限全部失效，
         # 每 10 分钟把同一条告警再发一遍
         run: python scripts/sync_state.py pull
 
       - name: Prepare config
+        if: steps.preflight.outputs.ready == 'true'
         env:
           MW_CONFIG_YAML: ${{ secrets.MW_CONFIG_YAML }}
         run: |
@@ -73,6 +99,7 @@ jobs:
           fi
 
       - name: Resolve mode
+        if: steps.preflight.outputs.ready == 'true'
         id: mode
         env:
           SCHEDULE: ${{ github.event.schedule }}
@@ -87,23 +114,24 @@ jobs:
           echo "本轮模式：$mode"
 
       - name: Run
+        if: steps.preflight.outputs.ready == 'true'
         id: run
         continue-on-error: true
         run: python -m marketwatch "${{ steps.mode.outputs.mode }}" -c config.yaml
 
       - name: Show log tail
-        if: always()
+        if: always() && steps.preflight.outputs.ready == 'true'
         run: tail -n 40 logs/market-watch.log || true
 
       - name: Save state
         # 即使上一轮 mw 失败也要存：state 可能已经更新了一部分
-        if: always()
+        if: always() && steps.preflight.outputs.ready == 'true'
         run: |
           python scripts/sync_state.py push \
             --message "state: $(date -u +%Y-%m-%dT%H:%MZ) ${{ steps.mode.outputs.mode }}"
 
       - name: Fail if run failed
-        if: steps.run.outcome == 'failure'
+        if: steps.preflight.outputs.ready == 'true' && steps.run.outcome == 'failure'
         run: |
           echo "::error::market-watch 退出码非 0（取数或推送失败），详见上面的日志"
           exit 1
