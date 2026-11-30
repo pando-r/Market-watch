@@ -2,7 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # 两个都留：克隆/新建仓库时默认分支可能是 master 或 main，
+    # 写死一个会让另一条路线的 push 悄悄不触发 CI（真踩过：
+    # 仓库默认分支是 master，CI 只盯 main，推完一片安静还以为在跑）
+    branches: [master, main]
   pull_request:
   workflow_dispatch:
 
