@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import clock, render
-from .config import Config
+from .config import Config, ConfigError
 from .console import out
 from .models import Alert, NewsItem
 from .news import filter_news
@@ -70,6 +70,7 @@ class Watcher:
         state_path: Path | None = None,
         dry: bool = False,
         now: datetime | None = None,
+        tolerant_notifiers: bool = False,
     ) -> None:
         self.cfg = cfg
         self.dry = dry
@@ -80,7 +81,16 @@ class Watcher:
         self.quote_chain = build_quote_chain(cfg.quote_providers, cfg.market.tz)
         self.news_sources = build_news_sources(cfg.news_providers) if cfg.news.enabled else []
         self.rules = build_rules(cfg)
-        self.notifiers = build_notifiers(cfg)
+        self.notifier_error = ""
+        try:
+            self.notifiers = build_notifiers(cfg)
+        except ConfigError as exc:
+            # `mw check` 不发消息，所以推送渠道配错不该拦住体检 —— 记下来照常输出。
+            # 但真正要发消息时（run/test/...）必须硬失败，否则就是「以为配好了」。
+            if not tolerant_notifiers:
+                raise
+            self.notifiers = []
+            self.notifier_error = str(exc)
         self.state = State.load(self.state_path)
 
     # ---------------------------------------------------------------- 时段
@@ -358,7 +368,17 @@ class Watcher:
         out(f"时段：{self.phase}｜行情：{'当日' if fresh_all else '非当日（休市或未开盘）'}")
         out(f"行情源：{', '.join(self.quote_chain.names)}")
         out(f"规则：{', '.join(getattr(r, 'name', '?') for r in self.rules)}")
-        out(f"推送：{', '.join(getattr(n, 'name', '?') for n in self.notifiers)}")
+        if self.notifier_error:
+            # 体检阶段不硬失败，但必须显眼地告诉用户「真跑起来会发不出去」
+            out(f"推送：✗ 配置有问题 —— {self.notifier_error}")
+        else:
+            out(f"推送：{', '.join(getattr(n, 'name', '?') for n in self.notifiers)}")
+        if self.cfg.missing_env:
+            out(
+                "环境变量：✗ 缺少 "
+                + "、".join(f"${{{n}}}" for n in self.cfg.missing_env)
+                + "（体检照常进行，但定时任务会发不出消息）"
+            )
         out("")
         for report in reports:
             out(render.render_preview(report))

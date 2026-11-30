@@ -30,12 +30,18 @@ class ConfigError(ValueError):
 _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::([^}]*))?\}")
 
 
-def _expand_env(value: Any) -> Any:
-    """递归展开 ${VAR} / ${VAR:default}。没有默认值又没设置 → 报错。"""
+def _expand_env(value: Any, missing: list[str] | None = None) -> Any:
+    """递归展开 ${VAR} / ${VAR:default}。
+
+    没默认值又没设置时：
+    - missing is None  → 抛 ConfigError（默认，严格）
+    - missing 是列表   → 记录变量名、当空串处理（`mw check` 用宽松模式，
+                         因为它不发送消息，不该因为一个密码没设就啥都不给看）
+    """
     if isinstance(value, dict):
-        return {k: _expand_env(v) for k, v in value.items()}
+        return {k: _expand_env(v, missing) for k, v in value.items()}
     if isinstance(value, list):
-        return [_expand_env(v) for v in value]
+        return [_expand_env(v, missing) for v in value]
     if not isinstance(value, str) or "${" not in value:
         return value
 
@@ -45,6 +51,10 @@ def _expand_env(value: Any) -> Any:
             return os.environ[name]
         if default is not None:
             return default
+        if missing is not None:
+            if name not in missing:
+                missing.append(name)
+            return ""
         raise ConfigError(f"配置引用了环境变量 ${{{name}}}，但它没有设置")
 
     return _ENV_RE.sub(repl, value)
@@ -98,6 +108,8 @@ class Config:
     notifiers: list[dict] = field(default_factory=list)
     news: NewsCfg = field(default_factory=NewsCfg)
     path: Path | None = None
+    # 宽松模式下被当作空串处理的环境变量名（`mw check` 用来提示用户）
+    missing_env: list[str] = field(default_factory=list)
 
     def rule_cfg(self, name: str) -> dict:
         """某条规则的参数；未配置时返回空 dict（规则内部走默认值）。
@@ -114,7 +126,12 @@ class Config:
         return raw
 
 
-def load_config(path: str | Path) -> Config:
+def load_config(path: str | Path, *, tolerant_env: bool = False) -> Config:
+    """读配置。
+
+    tolerant_env=True 时不因缺少环境变量而失败，而是把变量名记进
+    Config.missing_env（`mw check` 用，它不发送消息）。
+    """
     p = Path(path).expanduser()
     if not p.exists():
         raise ConfigError(f"找不到配置文件：{p}（可以先跑 `mw init` 生成一份）")
@@ -124,7 +141,11 @@ def load_config(path: str | Path) -> Config:
         raise ConfigError(f"YAML 解析失败：{exc}") from exc
     if not isinstance(raw, dict):
         raise ConfigError("配置文件顶层应该是一个字典")
-    return parse_config(_expand_env(raw), path=p)
+    missing: list[str] = []
+    expanded = _expand_env(raw, missing if tolerant_env else None)
+    cfg = parse_config(expanded, path=p)
+    cfg.missing_env = missing
+    return cfg
 
 
 def parse_config(raw: dict, path: Path | None = None) -> Config:

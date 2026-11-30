@@ -91,8 +91,10 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 
 def cmd_check(args: argparse.Namespace, cfg_path: Path) -> int:
-    cfg = load_config(cfg_path)
-    watcher = Watcher(cfg, dry=True)
+    # check 不发消息：推送渠道配错、密码环境变量没设都不该拦住体检，
+    # 否则「刚 setx 完但当前 shell 还没继承」就会让人连行情都看不到。
+    cfg = load_config(cfg_path, tolerant_env=True)
+    watcher = Watcher(cfg, dry=True, tolerant_notifiers=True)
     return watcher.check()
 
 
