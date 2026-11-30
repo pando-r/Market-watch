@@ -243,12 +243,17 @@ class Watcher:
             return True
         sent = 0
         for notifier in self.notifiers:
+            name = getattr(notifier, "name", "?")
             try:
                 notifier.send(subject, body)
                 sent += 1
-                log.info("已推送（%s）：%s", getattr(notifier, "name", "?"), subject)
+                log.info("已推送（%s）：%s", name, subject)
             except NotifierError as exc:
-                log.error("推送失败（%s）：%s", getattr(notifier, "name", "?"), exc)
+                log.error("推送失败（%s）：%s", name, exc)
+            except Exception as exc:  # noqa: BLE001
+                # 一个渠道的实现有 bug（比如 pythonw 下 stdout 是 None）不该拖垮整轮：
+                # 还有别的渠道可能能发出去，而且这一轮已经取到数了，白跑很浪费。
+                log.error("推送渠道 %s 异常：%s: %s", name, type(exc).__name__, exc)
         if sent == 0:
             log.error("所有推送渠道都失败了")
         return sent > 0
