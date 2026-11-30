@@ -5,7 +5,13 @@ build/
 dist/
 .venv/
 venv/
+
+# 实盘配置与运行状态：含账号、持仓，不进仓库
 config.yaml
 state.json
+logs/
 *.log
+
+# 工具缓存
 .pytest_cache/
+.ruff_cache/
