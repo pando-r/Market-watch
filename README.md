@@ -245,6 +245,26 @@ docker run --rm -v "$PWD/data:/data" --env-file .env market-watch check
 
 3. 手动跑一次验证：Actions → market-watch → Run workflow → mode 选 `check`。
 
+**没配 Secrets 时 workflow 会跳过而不是失败**（只留一条 warning）。
+这是有意的：一天 28 封失败邮件的结果是你把仓库通知整个关掉，
+那时候真正的失败（取数挂了、授权码过期）也会一起被忽略。
+看到「本轮跳过」就去补 Secrets，别以为是坏了。
+
+### 别和本地同时跑（会重复发信）
+
+本地计划任务和 GitHub Actions **各自维护自己的 `state.json`**，互不知道对方发了什么。
+两个一起开 = 同一条告警发两次，一天可能二十几封。
+
+选一个：
+
+```powershell
+# 关掉本地，全交给云端
+powershell -ExecutionPolicy Bypass -File scripts\install_windows_tasks.ps1 -Remove
+```
+
+或者反过来，把 `watch.yml` 里的 `schedule:` 整段注释掉，
+只保留 `workflow_dispatch`（手动触发），这样云端只在你想验证时跑一次。
+
 ### state 分支（这个不做就会天天重复发信）
 
 Actions 每次都是全新 runner，工作区不保留。`state.json` 丢了意味着
