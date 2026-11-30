@@ -53,3 +53,13 @@ docs: 补 Windows 计划任务示例
 
 请带上：`mw --version`、`python --version`、操作系统、
 `config.yaml`（**去掉密钥**）、`logs/market-watch.log` 里对应的几十行。
+
+## 编辑器 / 平台注意事项
+
+- **`.ps1` 脚本必须存成 UTF-8 with BOM。** PowerShell 5.1 默认按 GBK 读 `.ps1`，
+  无 BOM 的中文会把字符串引号吃掉，报「字符串缺少终止符」。
+  VS Code 右下角点编码 → Save with Encoding → UTF-8 with BOM。
+- `.py` 文件统一 UTF-8（无 BOM）。Windows 控制台输出走 `marketwatch.console.out()`，
+  不要在业务代码里直接 `print`。
+- 新增 emoji / 特殊符号前先想一下 GBK 控制台：
+  CI 在 Windows 上跑，`UnicodeEncodeError` 会真的挂。

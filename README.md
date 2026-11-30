@@ -74,7 +74,18 @@ mw test                      # 发一封测试消息，验证推送通道
 ```
 
 `mw init` 的模板里默认只有 `console` 渠道，本地直接能看到输出。
-把 webhook / smtp 取消注释、填上环境变量，再跑 `mw test`。
+生产环境要换成 `smtp` 或 `webhook`——**`console` 在计划任务里必然失败**（见「已知限制」）。
+
+### 配 SMTP 密码（务必走环境变量）
+
+```powershell
+setx MW_SMTP_PASSWORD "你的授权码"      # 写入用户级环境变量
+# 新开的终端才生效
+```
+
+配置里只写 `${MW_SMTP_PASSWORD}`，不写明文。
+引用了没设置的变量会直接报错退出，不会静默用空密码登录。
+QQ 邮箱要用 **授权码**（设置 → 账户 → 开启 IMAP/SMTP 后生成），不是登录密码。
 
 ## 命令
 
@@ -145,9 +156,19 @@ Linux / macOS cron（每个交易日 9:25-15:00 每 10 分钟）：
 Windows（无黑窗）：
 
 ```powershell
-schtasks /create /tn "MarketWatch" /sc weekly /d MON,TUE,WED,THU,FRI `
-  /st 09:25 /ri 10 /du 0005:40 /tr "pythonw.exe -m marketwatch run"
+# 幂等，可重复跑；-Remove 卸载
+powershell -ExecutionPolicy Bypass -File scripts\install_windows_tasks.ps1
 ```
+
+脚本会做三件事，都踩过坑：
+
+1. 从 `python.exe` 反推 `pythonw.exe` 的真实路径。
+   **不要用 `Get-Command pythonw.exe`** —— Windows 自带的 App Execution Alias
+   （`...\WindowsApps\pythonw.exe`）排在 PATH 前面，指向商店占位程序，
+   在计划任务里直接跑会静默失败。
+2. 先验证 `import marketwatch` 能过，否则计划任务会在半夜静默失败。
+3. 关掉「用电池时不运行」（`DisallowStartIfOnBatteries`），
+   否则笔记本一拔电源就整天空转。
 
 节假日不判断（没有交易历），靠「行情时间戳是不是今天」兜底：
 拉到的是上一交易日数据就整轮跳过，不会拿昨天的涨跌幅假装今天。
@@ -165,7 +186,7 @@ notifiers/     推送渠道：console / smtp / webhook
 ```
 
 三层的边界是硬的：换数据源不用碰规则，加规则不用碰推送，加渠道不用碰引擎。
-所有规则都能脱离网络单测（`pytest` 61 个用例，零网络请求）。
+所有规则都能脱离网络单测（`pytest` 71 个用例，零网络请求）。
 
 ### 几个真踩过的坑（都在代码注释里）
 
@@ -174,6 +195,13 @@ notifiers/     推送渠道：console / smtp / webhook
 - 东财价格要除以 `10^f59`，而 `f170` 涨跌幅是「百分比×100」，两者不能一起除。
 - 新浪接口必须带 Referer，编码是 GBK。
 - 状态文件必须落盘，否则每次 cron 都是新进程，冷却和每日上限全部失效。
+- **`pythonw.exe` 下 `sys.stdout` 是 `None`。** 任何 `print` / `sys.stdout.write`
+  都会抛 `AttributeError`，而通常的 `except NotifierError` 接不住它，
+  结果是整轮任务以退出码 2 结束、一封都没发。`console` 渠道现在会显式报失败。
+- Windows 控制台默认 GBK，打印 `✓` / `⚠` 会抛 `UnicodeEncodeError` 直接打断任务。
+- **`.ps1` 里有中文就必须存成 UTF-8 with BOM。** PowerShell 5.1 默认按 GBK 读脚本，
+  无 BOM 的中文会把字符串引号吃掉，报「字符串缺少终止符」。
+- `.gitignore` 别漏 `logs/`：日志里可能会带账号和持仓。
 
 ## 已知限制
 

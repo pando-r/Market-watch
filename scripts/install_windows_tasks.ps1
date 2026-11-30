@@ -1,4 +1,4 @@
-# 在 Windows 上注册 3 个计划任务（幂等，可重复跑）。
+﻿# 在 Windows 上注册 3 个计划任务（幂等，可重复跑）。
 # 用法（不用管理员，普通用户即可）：
 #   powershell -ExecutionPolicy Bypass -File scripts\install_windows_tasks.ps1
 # 卸载：
