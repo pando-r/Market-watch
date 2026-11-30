@@ -1,0 +1,21 @@
+.git
+.github
+.venv
+venv
+__pycache__
+*.py[cod]
+*.egg-info
+build
+dist
+.pytest_cache
+.ruff_cache
+
+# 运行数据不该进镜像：配置和状态在运行时挂载
+config.yaml
+state.json
+logs
+data
+.env
+
+tests
+docs

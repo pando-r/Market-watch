@@ -25,6 +25,17 @@ $ mw check
 
 ---
 
+## 三种跑法
+
+| 场景 | 用哪个 | 时间精度 |
+|---|---|---|
+| 自己电脑常开 | 系统 cron / Windows 计划任务 | 准（秒级） |
+| 有台常开的机器/NAS | Docker + 宿主 cron | 准（秒级） |
+| 电脑经常关 | GitHub Actions | 会延迟 3~15 分钟 |
+
+三种的配置和 state 格式完全一样，可以随时换。
+云端方案的坑（state 持久化、UTC、免费额度）见 [GitHub Actions](#github-actions不用自己开机)。
+
 ## 为什么不是「对话式 AI 盯盘」
 
 | | 让 AI 每分钟看一次 | 这个项目 |
@@ -173,6 +184,112 @@ powershell -ExecutionPolicy Bypass -File scripts\install_windows_tasks.ps1
 节假日不判断（没有交易历），靠「行情时间戳是不是今天」兜底：
 拉到的是上一交易日数据就整轮跳过，不会拿昨天的涨跌幅假装今天。
 
+## Docker
+
+```bash
+# 1) 准备数据目录：配置、state、日志都在这里
+mkdir -p data
+cp config.example.yaml data/config.yaml
+# 编辑 data/config.yaml，然后放好密钥
+cp .env.example .env && vi .env
+
+# 2) 构建并体检
+docker compose build
+docker compose run --rm watch check
+
+# 3) 跑一次（容器不做定时，交给宿主调度）
+docker compose run --rm watch
+docker compose run --rm watch summary
+```
+
+不用 compose 也行：
+
+```bash
+docker build -t market-watch .
+docker run --rm -v "$PWD/data:/data" --env-file .env market-watch check
+```
+
+镜像的几个设计点：
+
+- **`/data` 是唯一可写的挂载点**，配置、`state.json`、`logs/` 都在里面。
+  只挂一个目录就同时拿到配置、状态和日志，容器重建也不会丢冷却记录。
+- **非 root 运行**（uid 1000 的 `mw`）。
+- **`pip install ".[tz]"`** —— slim 镜像不带系统 tzdata，
+  而 `zoneinfo` 解析 `Asia/Shanghai` 需要它。不加会在容器里抛
+  `ZoneInfoNotFoundError`，而本机跑得好好的，非常隐蔽。
+  CI 里有一条 smoke test 专门盯这个。
+
+容器自己不定时。用宿主 cron 调度：
+
+```cron
+*/10 9-11,13-14 * * 1-5  cd /path/to/proj && docker compose run --rm watch
+5 9 * * 1-5    cd /path/to/proj && docker compose run --rm watch premarket
+10 15 * * 1-5  cd /path/to/proj && docker compose run --rm watch summary
+```
+
+## GitHub Actions（不用自己开机）
+
+仓库自带 `.github/workflows/watch.yml`，用 GitHub 的 cron 在云端跑。
+**这是唯一「电脑关着也能提醒」的方案**，代价是时间精度变差（见下）。
+
+### 配置
+
+1. **仓库 Secrets** 加两项：
+   - `MW_CONFIG_YAML` —— 完整配置文件内容（推荐）。密码写 `${MW_SMTP_PASSWORD}` 别写明文。
+   - `MW_SMTP_PASSWORD` —— 授权码本身
+
+   也可以不用 secret，改成把配置提交成 `config.ci.yaml`（workflow 会优先用 secret）。
+
+2. **Settings → Actions → General → Workflow permissions** 选
+   **Read and write permissions**。workflow 要往 `state` 分支写状态。
+
+3. 手动跑一次验证：Actions → market-watch → Run workflow → mode 选 `check`。
+
+### state 分支（这个不做就会天天重复发信）
+
+Actions 每次都是全新 runner，工作区不保留。`state.json` 丢了意味着
+**冷却和每日上限全部归零** —— 于是每 10 分钟把同一条告警再发一遍，
+一天三十几封，比不提醒更糟。
+
+所以 workflow 每轮做两件事：
+
+```
+Restore state → (mw run) → Save state
+```
+
+状态存在仓库的 `state` 分支上。选它而不是 cache/artifact：
+
+- cache 不可变，更新只能换 key，得靠 `restore-keys` 前缀匹配，绕
+- artifact 跨 run 读取要走 API，还得处理过期
+- 分支就是普通 git，能看历史、能手动改、能回滚
+
+`scripts/sync_state.py` 用 `hash-object → mktree → commit-tree → push`
+直接拼出提交，**不 checkout 也不 worktree**，工作区里的配置和源码不受影响。
+
+```bash
+# 本地也能用
+python scripts/sync_state.py pull    # 取回远端 state
+python scripts/sync_state.py push --message "state: 手动修正"
+```
+
+### 时间精度（必须知道的限制）
+
+- GitHub 的 cron **全部是 UTC**。北京 09:25 = UTC 01:25，workflow 里已换算好。
+- **高峰期会延迟**，常见 3~15 分钟，偶尔更久。所以它是兜底提醒，
+  不适合做分钟级抢跑。要准点就在自己机器上跑（cron / 计划任务 / Docker）。
+- 免费额度：公开仓库无限；私有仓库按分钟算。
+  每天 28 轮（26 次盘中 + 盘前 + 收盘总结），× 22 个交易日 ≈ 620 轮/月；
+  每轮实际耗时约 20~40 秒（含 checkout 和 pip 缓存），
+  约 350~400 分钟/月，在 2000 分钟的免费额度内。
+- 仓库 60 天无提交活动时，GitHub 会自动停用 scheduled workflow，
+  需要去 Actions 页面点一下 Enable 重新激活。
+
+### 并发
+
+workflow 配了 `concurrency: market-watch` + `cancel-in-progress: false`：
+上一轮没跑完就排队，不取消正在跑的（取消会让 state 来不及 push 回去）。
+GitHub 的队列只保留一个 pending，极端情况下会跳过某一轮 —— 可接受，下一轮会补。
+
 ## 架构
 
 ```
@@ -186,7 +303,7 @@ notifiers/     推送渠道：console / smtp / webhook
 ```
 
 三层的边界是硬的：换数据源不用碰规则，加规则不用碰推送，加渠道不用碰引擎。
-所有规则都能脱离网络单测（`pytest` 71 个用例，零网络请求）。
+所有规则都能脱离网络单测（`pytest` 101 个用例，零网络请求）。
 
 ### 几个真踩过的坑（都在代码注释里）
 
@@ -209,7 +326,10 @@ notifiers/     推送渠道：console / smtp / webhook
 2. 数据源是东方财富/新浪的公开接口，非官方授权，随时可能变或挂；两个源都挂就跳过本轮。
 3. 忘了 `--at` 的话，非交易时段 `mw run` 会静默退出——这是有意的（否则 cron 一天刷几百条日志）。
 4. 没有回测。这个项目定位是提醒，不是策略研究。
-5. **`console` 渠道在计划任务（pythonw）下必然失败**，因为它拿不到 `sys.stdout`。
+5. **GitHub Actions 的 cron 会延迟**（常见 3~15 分钟，极端更久），
+   而且 UTC 时区、私有仓库有分钟额度、仓库 60 天无活动会自动停用 scheduled workflow。
+   它是「兜底提醒」，不是「准点抢跑」。
+6. **`console` 渠道在计划任务（pythonw）下必然失败**，因为它拿不到 `sys.stdout`。
    这是故意的：宁可如实报「所有推送渠道都失败了」，也不要假装发出去了。
    生产环境请配 `smtp` 或 `webhook`。
 

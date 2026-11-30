@@ -14,7 +14,10 @@ keywords = ["stock", "etf", "alert", "monitor", "a-share"]
 dependencies = ["PyYAML>=6.0"]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0"]
+dev = ["pytest>=7.0", "ruff>=0.5"]
+# 容器里用：slim 镜像不带系统 tzdata，zoneinfo 解析 "Asia/Shanghai" 会失败。
+# 放在 extra 里而不是主依赖，是因为 Linux/macOS 桌面环境本来就有系统时区库。
+tz = ["tzdata>=2024.1"]
 
 [project.scripts]
 mw = "marketwatch.cli:main"

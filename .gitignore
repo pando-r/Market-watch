@@ -9,8 +9,12 @@ venv/
 # 实盘配置与运行状态：含账号、持仓，不进仓库
 config.yaml
 state.json
+data/
 logs/
 *.log
+
+# 容器与密钥
+.env
 
 # 工具缓存
 .pytest_cache/

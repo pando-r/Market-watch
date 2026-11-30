@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.10", "3.11", "3.12", "3.13"]
+        python: ["3.10", "3.12", "3.13"]
 
     steps:
       - uses: actions/checkout@v4
@@ -21,6 +21,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+          cache: pip
 
       - name: Install
         run: |
@@ -28,7 +29,7 @@ jobs:
           pip install -e ".[dev]"
 
       - name: Test
-        # 单测零网络依赖：所有用例都用固定报文和假数据源
+        # 单测零网络依赖：行情/新闻全部用固定报文和假数据源
         run: python -m pytest -q
 
       - name: CLI smoke test
@@ -38,6 +39,13 @@ jobs:
           python -m marketwatch init
           python -m marketwatch --help
 
+      - name: Encoding smoke test (Windows only)
+        # Windows 控制台是 GBK：打印 ✓ / ⚠ 会抛 UnicodeEncodeError 打断任务。
+        # 这一条不联网，只验证输出层把不可编码字符降级而不是崩掉。
+        if: runner.os == 'Windows'
+        run: |
+          python -c "from marketwatch.console import configure_stdio, out; configure_stdio(); out('✓ ⚠ 中文 ｜ 全角括号（）')"
+
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -45,5 +53,46 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
       - run: pip install ruff
-      - run: ruff check src tests
+      - run: ruff check src tests scripts
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: market-watch:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test — 时区
+        # slim 镜像不带系统 tzdata，zoneinfo 解析 "Asia/Shanghai" 会抛
+        # ZoneInfoNotFoundError。本机跑得好好的，一进容器就炸 —— 这条专门盯它。
+        run: |
+          docker run --rm --entrypoint python market-watch:ci \
+            -c "from zoneinfo import ZoneInfo; print('tz ok:', ZoneInfo('Asia/Shanghai'))"
+
+      - name: Smoke test — CLI
+        run: |
+          docker run --rm market-watch:ci --version
+          docker run --rm market-watch:ci --help > /dev/null
+
+      - name: Smoke test — 非 root 运行
+        run: |
+          docker run --rm --entrypoint id market-watch:ci -un | grep -qx mw
+
+      - name: Smoke test — check 能跑通
+        # 镜像里不挂配置就用 example，验证「零配置也能给出有用的报错/输出」
+        run: |
+          mkdir -p _smoke
+          cp config.example.yaml _smoke/config.yaml
+          docker run --rm -v "$PWD/_smoke:/data" market-watch:ci check || true

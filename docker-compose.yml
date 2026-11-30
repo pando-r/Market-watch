@@ -1,0 +1,19 @@
+services:
+  watch:
+    build: .
+    image: market-watch:local
+    container_name: market-watch
+
+    # 配置、state、日志全在 /data：挂一个目录就都有了
+    volumes:
+      - ./data:/data
+
+    # MW_SMTP_PASSWORD 之类的密钥放 .env（已在 .gitignore 里）。
+    # required: false 是为了让「只跑 check、暂时没配任何渠道」也能起来。
+    env_file:
+      - path: .env
+        required: false
+
+    # 容器不做定时，交给宿主调度：
+    #   docker compose run --rm watch summary
+    command: ["run"]

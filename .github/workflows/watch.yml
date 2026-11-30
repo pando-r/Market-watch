@@ -1,0 +1,109 @@
+name: market-watch
+
+# 在云端替代「电脑必须开着」。
+# 代价：GitHub 的 cron 在高峰期会延迟（常见 3-15 分钟，极端情况更久），
+# 所以它是「兜底提醒」，不适合做分钟级抢跑。
+
+on:
+  schedule:
+    # 全部是 UTC 时间（北京时间 = UTC + 8）
+    - cron: "5 1 * * 1-5"            # 北京 09:05 盘前简报
+    - cron: "25,35,45,55 1 * * 1-5"  # 北京 09:25-09:55
+    - cron: "5,15,25,35,45,55 2 * * 1-5"  # 北京 10:05-10:55
+    - cron: "5,15,25 3 * * 1-5"      # 北京 11:05-11:25
+    - cron: "0,10,20,30,40,50 5,6 * * 1-5"  # 北京 13:00-14:50
+    - cron: "0 7 * * 1-5"            # 北京 15:00
+    - cron: "10 7 * * 1-5"           # 北京 15:10 收盘总结
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "手动触发时跑哪个模式"
+        type: choice
+        options: [check, run, summary, premarket, test]
+        default: check
+
+# 上一轮没跑完就排队，不要取消正在跑的 ——
+# 取消会让 state 来不及 push 回去，下一轮就重复发信
+concurrency:
+  group: market-watch
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # 需要写 state 分支
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TZ: Asia/Shanghai          # 让日志时间戳是北京时间，不是 UTC
+      MW_SMTP_PASSWORD: ${{ secrets.MW_SMTP_PASSWORD }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true   # push state 分支要用
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -e ".[tz]"
+
+      - name: Restore state
+        # 关键一步：不恢复 state 的话，冷却和每日上限全部失效，
+        # 每 10 分钟把同一条告警再发一遍
+        run: python scripts/sync_state.py pull
+
+      - name: Prepare config
+        env:
+          MW_CONFIG_YAML: ${{ secrets.MW_CONFIG_YAML }}
+        run: |
+          if [ -n "$MW_CONFIG_YAML" ]; then
+            printf '%s\n' "$MW_CONFIG_YAML" > config.yaml
+            echo "已从 secret MW_CONFIG_YAML 生成 config.yaml"
+          elif [ -f config.ci.yaml ]; then
+            cp config.ci.yaml config.yaml
+            echo "已从 config.ci.yaml 复制"
+          else
+            echo "::error::缺少配置。请在仓库 Secrets 里设置 MW_CONFIG_YAML，或提交 config.ci.yaml"
+            exit 1
+          fi
+
+      - name: Resolve mode
+        id: mode
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          # 用 github.event.inputs 而不是 inputs：inputs 上下文只对
+          # workflow_dispatch / workflow_call 有值，定时触发时可能报未定义。
+          MANUAL: ${{ github.event.inputs.mode }}
+        # 映射逻辑在 scripts/resolve_mode.py 里（纯函数，可单测），
+        # 不写在 YAML 的 bash case 里 —— 那样本地根本测不了。
+        run: |
+          mode=$(python scripts/resolve_mode.py --schedule "$SCHEDULE" --manual "$MANUAL")
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "本轮模式：$mode"
+
+      - name: Run
+        id: run
+        continue-on-error: true
+        run: python -m marketwatch "${{ steps.mode.outputs.mode }}" -c config.yaml
+
+      - name: Show log tail
+        if: always()
+        run: tail -n 40 logs/market-watch.log || true
+
+      - name: Save state
+        # 即使上一轮 mw 失败也要存：state 可能已经更新了一部分
+        if: always()
+        run: |
+          python scripts/sync_state.py push \
+            --message "state: $(date -u +%Y-%m-%dT%H:%MZ) ${{ steps.mode.outputs.mode }}"
+
+      - name: Fail if run failed
+        if: steps.run.outcome == 'failure'
+        run: |
+          echo "::error::market-watch 退出码非 0（取数或推送失败），详见上面的日志"
+          exit 1
