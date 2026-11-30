@@ -74,7 +74,7 @@ jobs:
 
       - name: Install
         if: steps.preflight.outputs.ready == 'true'
-        run: pip install -e ".[tz]"
+        run: pip install -e .
 
       - name: Restore state
         if: steps.preflight.outputs.ready == 'true'

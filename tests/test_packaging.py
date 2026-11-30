@@ -12,6 +12,7 @@ import pathlib
 import re
 
 import pytest
+import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -50,10 +51,41 @@ def test_dockerfile_instructions_are_known():
         assert token in known, f"未知指令：{line[:50]}"
 
 
-def test_dockerfile_installs_tz_extra():
-    """slim 镜像没有系统 tzdata，zoneinfo 解析 Asia/Shanghai 会抛
-    ZoneInfoNotFoundError。本机跑得好好的，一进容器就炸，所以单独断言。"""
-    assert '".[tz]"' in _dockerfile() or ".[tz]" in _dockerfile()
+def test_tzdata_is_a_required_dependency():
+    """tzdata 必须是主依赖，不能是 extra。
+
+    Windows 和 python:*-slim 镜像**都没有系统时区库**，zoneinfo 解析
+    "Asia/Shanghai" 会抛 ZoneInfoNotFoundError。
+
+    真踩过：tzdata 原先放在 [tz] extra 里，理由写的是「Linux/macOS 有系统
+    时区库」—— 但 Windows 也没有。开发机上能跑，纯粹因为主环境里早先被
+    别的包顺带装过 tzdata；全新 venv 里 `mw check` 立刻炸。
+
+    这条断言只能挡住「被挪回 extra」，真正兜底的是下面那条真跑时区的用例。
+    """
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    deps = pyproject["project"]["dependencies"]
+    assert any(d.lower().startswith("tzdata") for d in deps), (
+        f"tzdata 不在主依赖里，实际依赖：{deps}"
+    )
+    extras = pyproject["project"].get("optional-dependencies", {})
+    assert "tz" not in extras, "不要再提供 [tz] extra，它会误导人以为时区是可选的"
+
+
+def test_zoneinfo_actually_works():
+    """真跑一次时区解析。比断言依赖声明更硬：装漏了就红。"""
+    from zoneinfo import ZoneInfo
+
+    from marketwatch import clock
+
+    tz = ZoneInfo("Asia/Shanghai")
+    assert tz is not None
+    assert clock.now("Asia/Shanghai").tzinfo is not None
+
+
+def test_dockerfile_does_not_ask_for_tz_extra():
+    """Dockerfile 也不该再写 .[tz]（extra 已移除，写了只会产生 warning）。"""
+    assert ".[tz]" not in _dockerfile()
 
 
 def test_dockerfile_runs_as_non_root():

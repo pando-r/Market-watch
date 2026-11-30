@@ -214,10 +214,10 @@ docker run --rm -v "$PWD/data:/data" --env-file .env market-watch check
 - **`/data` 是唯一可写的挂载点**，配置、`state.json`、`logs/` 都在里面。
   只挂一个目录就同时拿到配置、状态和日志，容器重建也不会丢冷却记录。
 - **非 root 运行**（uid 1000 的 `mw`）。
-- **`pip install ".[tz]"`** —— slim 镜像不带系统 tzdata，
-  而 `zoneinfo` 解析 `Asia/Shanghai` 需要它。不加会在容器里抛
-  `ZoneInfoNotFoundError`，而本机跑得好好的，非常隐蔽。
-  CI 里有一条 smoke test 专门盯这个。
+- **`tzdata` 是必需依赖，不是 extra。** Windows 和 slim 容器都没有
+  系统时区库，`zoneinfo` 解析 `Asia/Shanghai` 会抛 `ZoneInfoNotFoundError`。
+  开发机上能跑往往是因为主环境里早先被别的包顺带装过 ——
+  **全新 venv 会立刻暴露**，这个 bug 就是这么被抓出来的。
 
 容器自己不定时。用宿主 cron 调度：
 

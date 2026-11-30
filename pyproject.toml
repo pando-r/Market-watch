@@ -4,20 +4,24 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "market-watch"
-version = "0.1.0"
+version = "0.1.1"
 description = "确定性规则的行情盯盘提醒：涨跌分档 / ETF 溢价偏离 / 关键位突破，默认不吵"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "K" }]
 keywords = ["stock", "etf", "alert", "monitor", "a-share"]
-dependencies = ["PyYAML>=6.0"]
+dependencies = [
+    "PyYAML>=6.0",
+    # 必须是必需依赖，不能放 extra。
+    # Windows 和 slim 容器都没有系统时区库，zoneinfo 解析 "Asia/Shanghai"
+    # 会抛 ZoneInfoNotFoundError。开发机上能跑，往往是因为主环境里
+    # 早先被别的包顺带装过 —— 全新 venv 会立刻暴露。
+    "tzdata>=2024.1",
+]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0", "ruff>=0.5"]
-# 容器里用：slim 镜像不带系统 tzdata，zoneinfo 解析 "Asia/Shanghai" 会失败。
-# 放在 extra 里而不是主依赖，是因为 Linux/macOS 桌面环境本来就有系统时区库。
-tz = ["tzdata>=2024.1"]
 
 [project.scripts]
 mw = "marketwatch.cli:main"
