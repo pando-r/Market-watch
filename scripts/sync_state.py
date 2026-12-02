@@ -40,9 +40,17 @@ BOT_NAME = "github-actions[bot]"
 BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 
 
+# git 命令在哪个目录执行。**必须显式指定**：Windows 计划任务用 pythonw 起
+# 进程时，工作目录是 C:\Windows\System32 之类，不是仓库根。此时
+# `git remote` 返回空，于是报「找不到合适的远端（现有：无）」，
+# 而盯盘本身照常跑 —— 状态同步就这么静默失效了。真踩过。
+REPO: Path | None = None
+
+
 def _git(*args: str, check: bool = True, stdin: str | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git", *args],
+        cwd=str(REPO) if REPO is not None else None,
         check=check,
         capture_output=True,
         text=True,
@@ -166,7 +174,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--path", default=STATE_FILE, help=f"state 文件位置（默认 {STATE_FILE}）")
     ap.add_argument("--message", default="", help="push 时的提交信息")
     ap.add_argument("--remote", default="", help="远端名（默认 origin，只有一个远端时自动用它）")
+    ap.add_argument(
+        "--repo",
+        default="",
+        help="仓库目录（默认当前目录）。计划任务里 cwd 不是仓库根，必须显式给",
+    )
     args = ap.parse_args(argv)
+
+    global REPO
+    REPO = Path(args.repo).expanduser().absolute() if args.repo else Path.cwd()
 
     dest = Path(args.path)
     remote = _remote_name(args.remote)

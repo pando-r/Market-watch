@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 INSTALL_PS1 = ROOT / "scripts" / "install_windows_tasks.ps1"
@@ -16,6 +17,16 @@ INSTALL_PS1 = ROOT / "scripts" / "install_windows_tasks.ps1"
 def _mod():
     spec = importlib.util.spec_from_file_location(
         "sync_run", ROOT / "scripts" / "sync_run.py"
+    )
+    m = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(m)
+    return m
+
+
+def _sync_state():
+    spec = importlib.util.spec_from_file_location(
+        "sync_state", ROOT / "scripts" / "sync_state.py"
     )
     m = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
@@ -42,6 +53,51 @@ def test_config_path_defaults_to_cwd(monkeypatch, tmp_path):
     m = _mod()
     monkeypatch.chdir(tmp_path)
     assert m._config_path(["run"]) == (tmp_path / "config.yaml").absolute()
+
+
+def test_sync_always_passes_repo(tmp_path, monkeypatch):
+    """git 命令必须显式在仓库根执行。
+
+    真踩过：Windows 计划任务用 pythonw 起来时 cwd 是 System32 之类，
+    `git remote` 返回空，于是每轮 pull/push 都报「找不到合适的远端（现有：无）」，
+    盯盘照常跑、状态同步静默失效 —— 日志里才有痕迹。
+    """
+    m = _mod()
+    seen: list[list[str]] = []
+
+    class FakeCompleted:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd)
+        return FakeCompleted()
+
+    monkeypatch.setattr(m.subprocess, "run", fake_run)
+    assert m._sync("pull", tmp_path / "state.json", tmp_path / "config.yaml") is True
+    assert seen, "没有调用同步脚本"
+    assert "--repo" in seen[0], "同步脚本必须显式拿到仓库根"
+    assert str(m.ROOT) in seen[0]
+
+
+def test_repo_flag_makes_git_find_remote(tmp_path):
+    """给了 --repo，git 就在那个目录跑，而不是进程的 cwd。"""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "add", "origin", "https://example.invalid/x.git"],
+        check=True,
+        capture_output=True,
+    )
+
+    m = _sync_state()
+    m.REPO = tmp_path  # 故意指到没有远端的目录
+    assert m._git("remote", check=False).stdout.strip() == ""
+
+    m.REPO = repo
+    assert "origin" in m._git("remote", check=False).stdout
 
 
 def test_scheduled_tasks_go_through_sync_run():

@@ -67,7 +67,8 @@ CHILD_ENV = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
 
 
 def _sync(action: str, state: Path, cfg: Path) -> bool:
-    cmd = [sys.executable, str(SYNC), action, "--path", str(state)]
+    # --repo 不能省：计划任务的 cwd 不是仓库根，git 在里面找不到远端
+    cmd = [sys.executable, str(SYNC), action, "--path", str(state), "--repo", str(ROOT)]
     try:
         r = subprocess.run(
             cmd, capture_output=True, text=True, encoding="utf-8",
