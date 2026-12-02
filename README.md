@@ -250,20 +250,32 @@ docker run --rm -v "$PWD/data:/data" --env-file .env market-watch check
 那时候真正的失败（取数挂了、授权码过期）也会一起被忽略。
 看到「本轮跳过」就去补 Secrets，别以为是坏了。
 
-### 别和本地同时跑（会重复发信）
+### 本地和云端一起开：共用一份 state
 
-本地计划任务和 GitHub Actions **各自维护自己的 `state.json`**，互不知道对方发了什么。
-两个一起开 = 同一条告警发两次，一天可能二十几封。
+两边各开一份 `state.json` 会互相不知道对方发了什么 —— 同一条告警发两次，
+一天二十几封。所以**本地计划任务也走 `state` 分支**：
 
-选一个：
-
-```powershell
-# 关掉本地，全交给云端
-powershell -ExecutionPolicy Bypass -File scripts\install_windows_tasks.ps1 -Remove
+```
+scripts/sync_run.py run   →   pull（拿回云端发过什么）→ mw run → push
 ```
 
-或者反过来，把 `watch.yml` 里的 `schedule:` 整段注释掉，
-只保留 `workflow_dispatch`（手动触发），这样云端只在你想验证时跑一次。
+`install_windows_tasks.ps1` 现在注册的动作就是 `sync_run.py`，
+不是裸的 `-m marketwatch`。于是冷却（`cooldown_minutes`）、每日上限
+（`max_mails_per_day`）、`seen_news` 对本地和云端同时生效。
+
+要留意两点：
+
+- 同步失败（断网、仓库没权限）会**降级继续跑**：告警比状态同步重要。
+  连续失败时两边可能各发一次，日志里能看到 `[pull] rc=1` 之类的记录
+  （`logs/sync.log`）。
+- 两边**同时**在同一分钟内判定出同一条告警，仍然可能各发一次 ——
+  文件锁只能锁住同一台机器上的进程。10 分钟一档的节奏下概率很低，
+  介意的话就还是只留一边。
+
+```powershell
+# 只想留云端：卸掉本地任务
+powershell -ExecutionPolicy Bypass -File scripts\install_windows_tasks.ps1 -Remove
+```
 
 ### state 分支（这个不做就会天天重复发信）
 
@@ -287,9 +299,13 @@ Restore state → (mw run) → Save state
 直接拼出提交，**不 checkout 也不 worktree**，工作区里的配置和源码不受影响。
 
 ```bash
-# 本地也能用
+# 手动看一眼/改一下
 python scripts/sync_state.py pull    # 取回远端 state
 python scripts/sync_state.py push --message "state: 手动修正"
+
+# 远端不叫 origin 时（本机仓库就叫 Market-watch-v0.1）加 --remote，
+# 不指定的话 origin 优先，只有一个远端时自动用它
+python scripts/sync_state.py pull --remote Market-watch-v0.1
 ```
 
 ### 时间精度（必须知道的限制）

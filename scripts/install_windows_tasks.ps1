@@ -51,12 +51,20 @@ if (-not (Test-Path $python)) { $python = $pythonExe }
 if ($LASTEXITCODE -ne 0) {
     throw "当前 python 里没有 marketwatch，请先 pip install -e ."
 }
+# 包装器要把相对路径展开成绝对路径：计划任务的工作目录不是仓库根
+$wrapper = Join-Path $PSScriptRoot "sync_run.py"
+if (-not (Test-Path $wrapper)) {
+    throw "找不到 $wrapper —— sync_run.py 是本地与云端共享状态的入口，不能缺"
+}
 Write-Output ("python   {0}" -f $python)
+Write-Output ("wrapper  {0}" -f (Resolve-Path $wrapper))
 Write-Output ("config   {0}" -f (Resolve-Path $Config))
 
 foreach ($t in $tasks) {
-    # -m marketwatch 需要包已安装（pip install -e .）
-    $tr = '"{0}" -m marketwatch -c "{1}" {2}' -f $python, (Resolve-Path $Config), $t.Args
+    # 走 sync_run.py 而不是直接的 -m marketwatch：它会在跑之前从 state 分支
+    # 拉状态、跑完推回去，让本地和 GitHub Actions 共用一份冷却/每日额度，
+    # 避免同一批消息两边各发一次。
+    $tr = '"{0}" "{1}" -c "{2}" {3}' -f $python, (Resolve-Path $wrapper), (Resolve-Path $Config), $t.Args
     $params = @(
         "/create", "/f", "/tn", $t.Name, "/tr", $tr,
         "/sc", "weekly", "/d", "MON,TUE,WED,THU,FRI", "/st", $t.Start

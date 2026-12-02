@@ -51,14 +51,33 @@ def _git(*args: str, check: bool = True, stdin: str | None = None) -> subprocess
     )
 
 
-def _fetch_state() -> str | None:
+def _remote_name(explicit: str = "") -> str:
+    """决定用哪个远端。显式给了就用；否则 origin 优先，其次「只有一个远端时」用它。
+
+    云端 runner clone 下来一定叫 origin；本地仓库叫什么取决于用户怎么加的
+    remote，写死 origin 会让本地同步直接报「不是 git 仓库」。
+    """
+    if explicit:
+        return explicit
+    r = _git("remote", check=False)
+    names = [x for x in r.stdout.split() if x]
+    if "origin" in names:
+        return "origin"
+    if len(names) == 1:
+        return names[0]
+    raise SystemExit(
+        "✗ 找不到合适的远端，请用 --remote 指定（现有：%s）" % (", ".join(names) or "无")
+    )
+
+
+def _fetch_state(remote: str = "origin") -> str | None:
     """fetch state 分支并返回其 commit id；分支不存在返回 None。
 
     **必须用 FETCH_HEAD，不能用 refs/remotes/origin/state。**
     `git fetch origin <branch>` 只更新 FETCH_HEAD，不建 remote-tracking ref；
-    而本地残留的 origin/state 可能是几轮之前的旧提交，拿它当父会丢数据。
+    而本地残留的 <remote>/state 可能是几轮之前的旧提交，拿它当父会丢数据。
     """
-    r = _git("fetch", "origin", BRANCH, "--depth=1", check=False)
+    r = _git("fetch", remote, BRANCH, "--depth=1", check=False)
     if r.returncode != 0:
         return None
     r = _git("rev-parse", "FETCH_HEAD", check=False)
@@ -73,9 +92,9 @@ def _file_at(rev: str) -> str:
     return r.stdout if r.returncode == 0 else ""
 
 
-def pull(dest: Path) -> int:
+def pull(dest: Path, remote: str = "origin") -> int:
     """把 state.json 取到本地。分支不存在视为「从空状态开始」，不算失败。"""
-    rev = _fetch_state()
+    rev = _fetch_state(remote)
     if rev is None:
         print("state 分支不存在或拉取失败，从空状态开始")
         return 0
@@ -109,7 +128,7 @@ def _commit_tree(blob: str, parent: str | None, message: str) -> str:
     return _git(*args).stdout.strip()
 
 
-def push(src: Path, message: str) -> int:
+def push(src: Path, message: str, remote: str = "origin") -> int:
     """把本地 state.json 推回 state 分支。内容没变就不产生空提交。"""
     if not src.exists():
         print(f"没有 {src}，跳过 push（这一轮可能什么都没发生）")
@@ -120,7 +139,7 @@ def push(src: Path, message: str) -> int:
     # 最多试两次：并发时远端可能刚好被另一个 run 推进了一格，
     # 重新 fetch 拿到新父再推一次就能过
     for attempt in (1, 2):
-        parent = _fetch_state()
+        parent = _fetch_state(remote)
 
         # 内容和上一版一样就别 commit 了，否则每 10 分钟一条垃圾提交
         if parent and _file_at(parent) == src.read_text(encoding="utf-8"):
@@ -128,9 +147,9 @@ def push(src: Path, message: str) -> int:
             return 0
 
         commit = _commit_tree(blob, parent, message)
-        r = _git("push", "origin", f"{commit}:refs/heads/{BRANCH}", check=False)
+        r = _git("push", remote, f"{commit}:refs/heads/{BRANCH}", check=False)
         if r.returncode == 0:
-            print(f"已提交 state：{commit[:8]} -> origin/{BRANCH}")
+            print(f"已提交 state：{commit[:8]} -> {remote}/{BRANCH}")
             return 0
 
         if attempt == 2:
@@ -146,12 +165,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("action", choices=["pull", "push"])
     ap.add_argument("--path", default=STATE_FILE, help=f"state 文件位置（默认 {STATE_FILE}）")
     ap.add_argument("--message", default="", help="push 时的提交信息")
+    ap.add_argument("--remote", default="", help="远端名（默认 origin，只有一个远端时自动用它）")
     args = ap.parse_args(argv)
 
     dest = Path(args.path)
+    remote = _remote_name(args.remote)
     if args.action == "pull":
-        return pull(dest)
-    return push(dest, args.message or "state: 更新盯盘状态")
+        return pull(dest, remote)
+    return push(dest, args.message or "state: 更新盯盘状态", remote)
 
 
 if __name__ == "__main__":
