@@ -12,7 +12,12 @@ import pathlib
 import re
 
 import pytest
-import tomllib
+
+# tomllib 是 Python 3.11 才进标准库。CI 矩阵含 3.10，靠 tomli 兜底。
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - 只有 3.10 走这里
+    import tomli as tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
