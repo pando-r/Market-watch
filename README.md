@@ -352,6 +352,9 @@ notifiers/     推送渠道：console / smtp / webhook
 6. **`console` 渠道在计划任务（pythonw）下必然失败**，因为它拿不到 `sys.stdout`。
    这是故意的：宁可如实报「所有推送渠道都失败了」，也不要假装发出去了。
    生产环境请配 `smtp` 或 `webhook`。
+7. **电脑休眠唤醒后，计划任务会同时补跑。** 现在用文件锁
+   （`.marketwatch.lock`）串行化整轮，后到的直接跳过，避免同一批消息发两遍；
+   代价是补跑时可能漏掉那一轮，下一轮会补上。
 
 ## License
 

@@ -24,6 +24,7 @@ from .clock import now as clock_now
 from .config import ConfigError, load_config
 from .console import configure_stdio, out
 from .engine import Watcher
+from .lock import LockBusy, exclusive
 from .render import MODE_PREMARKET, MODE_RUN, MODE_SUMMARY, MODE_TEST
 
 DEFAULT_CONFIG = "config.yaml"
@@ -99,6 +100,27 @@ def cmd_check(args: argparse.Namespace, cfg_path: Path) -> int:
 
 
 def cmd_send(args: argparse.Namespace, cfg_path: Path, mode: str) -> int:
+    if args.dry_run:
+        # 预览不发信、不写状态，加锁只会挡住正常使用
+        return _send(args, cfg_path, mode)
+
+    # 计划任务在电脑休眠唤醒后会同时补跑（premarket 和 run 撞在一起会把
+    # 同一批消息发两遍，mail_count 还只记一封）。用文件锁串行化整轮，
+    # 后到的直接跳过，等下一轮。
+    lock_path = cfg_path.parent / ".marketwatch.lock"
+    try:
+        with exclusive(lock_path):
+            return _send(args, cfg_path, mode)
+    except LockBusy:
+        log.info("上一轮还在跑，本轮跳过（锁：%s）", lock_path)
+        return 0
+    except OSError as exc:
+        # 锁文件都建不了（目录只读等）不该让盯盘停摆：照常跑，只是没互斥
+        log.warning("拿不到运行锁（%s），本轮照常执行：%s", lock_path, exc)
+        return _send(args, cfg_path, mode)
+
+
+def _send(args: argparse.Namespace, cfg_path: Path, mode: str) -> int:
     cfg = load_config(cfg_path)
     now = clock_now(cfg.market.tz) if not args.at else _parse_at(args.at, cfg.market.tz)
     watcher = Watcher(cfg, dry=args.dry_run, now=now)

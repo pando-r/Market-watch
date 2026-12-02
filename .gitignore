@@ -19,3 +19,6 @@ logs/
 # 工具缓存
 .pytest_cache/
 .ruff_cache/
+
+# 运行互斥锁（本地生成）
+.marketwatch.lock

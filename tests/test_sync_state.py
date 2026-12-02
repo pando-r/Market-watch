@@ -28,6 +28,10 @@ ENV = {
     "GIT_AUTHOR_EMAIL": "t@t",
     "GIT_COMMITTER_NAME": "t",
     "GIT_COMMITTER_EMAIL": "t@t",
+    # 中文 Windows 上子进程 print 默认走 GBK，父进程按 utf-8 解码会在
+    # reader 线程里炸、stdout 变成 None。强制子进程用 UTF-8 输出。
+    "PYTHONUTF8": "1",
+    "PYTHONIOENCODING": "utf-8",
 }
 
 
