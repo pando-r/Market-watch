@@ -100,6 +100,44 @@ def test_repo_flag_makes_git_find_remote(tmp_path):
     assert "origin" in m._git("remote", check=False).stdout
 
 
+def test_git_timeout_is_an_error_code_not_an_exception(monkeypatch):
+    """git 卡住必须变成 returncode=124。
+
+    真踩过：计划任务里 git fetch 连上了 GitHub 但一个字节都不传，
+    挂了两分多钟还没超时。计划任务的 ExecutionTimeLimit 是 10 分钟，
+    这期间文件锁一直被占着，整轮告警全被跳过 —— 而且没有任何报错。
+    """
+    m = _sync_state()
+
+    def boom(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=["git"], timeout=kwargs.get("timeout", 1))
+
+    monkeypatch.setattr(m.subprocess, "run", boom)
+    r = m._git("fetch", "origin", "state", check=False, timeout=1)
+    assert r.returncode == 124
+    assert "timeout" in r.stderr
+
+
+def test_fetch_timeout_degrades_to_empty_state(monkeypatch, tmp_path):
+    """拉不到 state 就当空状态起步，不能让 pull 变成致命错误。"""
+    m = _sync_state()
+
+    def boom(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=["git"], timeout=kwargs.get("timeout", 1))
+
+    monkeypatch.setattr(m.subprocess, "run", boom)
+    dest = tmp_path / "state.json"
+    assert m.pull(dest, "origin") == 0
+    assert not dest.exists()
+
+
+def test_net_timeouts_are_bounded():
+    """常量本身不能失控：比计划任务的 10 分钟上限小得多才有意义。"""
+    m = _sync_state()
+    assert 0 < m.NET_TIMEOUT <= 120
+    assert 0 < m.LOCAL_TIMEOUT <= m.NET_TIMEOUT
+
+
 def test_scheduled_tasks_go_through_sync_run():
     """计划任务的动作必须是 sync_run.py，不是裸 -m marketwatch。
 

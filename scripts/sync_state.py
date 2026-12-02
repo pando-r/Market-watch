@@ -28,12 +28,23 @@ state.json 里存的是「今天发了几封 / 哪些告警已经报过 / 哪些
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 BRANCH = "state"
 STATE_FILE = "state.json"
+
+# 网络操作的硬超时（秒）。GitHub 的 HTTPS 在这台机器上会偶发「连上了但不动」，
+# 没有超时就是一个卡死的 git fetch —— sync_run 在 pull 那一步就卡住，永远走不到
+# mw run，**这一轮告警直接没有**；进程最后被计划任务的 ExecutionTimeLimit（10 分钟）
+# 强杀，日志里一个字都不留。真踩过：11:40 那轮 pythonw 挂了两分多钟还没动。
+NET_TIMEOUT = 45
+LOCAL_TIMEOUT = 15
+
+# 没有控制台（pythonw）时 git 若想弹凭据对话框，会永久挂住
+GIT_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "echo"}
 
 # 分支上只放这一个文件，提交身份固定成 bot，方便从历史里认出来
 BOT_NAME = "github-actions[bot]"
@@ -47,16 +58,34 @@ BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 REPO: Path | None = None
 
 
-def _git(*args: str, check: bool = True, stdin: str | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(REPO) if REPO is not None else None,
-        check=check,
-        capture_output=True,
-        text=True,
-        input=stdin,
-        encoding="utf-8",
-    )
+def _git(
+    *args: str,
+    check: bool = True,
+    stdin: str | None = None,
+    timeout: int = LOCAL_TIMEOUT,
+) -> subprocess.CompletedProcess:
+    """跑一条 git 命令。超时返回 returncode=124，不抛异常。
+
+    超时必须是**错误码**而不是异常：调用方（fetch/push）本来就按 returncode
+    判断成败，让它们统一走「失败但不崩」的路径，比到处 try 干净。
+    """
+    cmd = ["git", *args]
+    try:
+        return subprocess.run(
+            cmd,
+            cwd=str(REPO) if REPO is not None else None,
+            check=check,
+            capture_output=True,
+            text=True,
+            input=stdin,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            env=GIT_ENV,
+        )
+    except subprocess.TimeoutExpired:
+        print(f"git 超时（{timeout}s）：{' '.join(cmd)}", file=sys.stderr)
+        return subprocess.CompletedProcess(cmd, 124, "", f"timeout after {timeout}s")
 
 
 def _remote_name(explicit: str = "") -> str:
@@ -85,7 +114,13 @@ def _fetch_state(remote: str = "origin") -> str | None:
     `git fetch origin <branch>` 只更新 FETCH_HEAD，不建 remote-tracking ref；
     而本地残留的 <remote>/state 可能是几轮之前的旧提交，拿它当父会丢数据。
     """
-    r = _git("fetch", remote, BRANCH, "--depth=1", check=False)
+    # lowSpeed* 让 git 在「握手成功但几乎不传数据」时自己放弃，
+    # 比单纯靠 timeout 更早脱身，也不会把慢速但正常的连接误杀
+    r = _git(
+        "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=20",
+        "fetch", remote, BRANCH, "--depth=1",
+        check=False, timeout=NET_TIMEOUT,
+    )
     if r.returncode != 0:
         return None
     r = _git("rev-parse", "FETCH_HEAD", check=False)
@@ -155,7 +190,11 @@ def push(src: Path, message: str, remote: str = "origin") -> int:
             return 0
 
         commit = _commit_tree(blob, parent, message)
-        r = _git("push", remote, f"{commit}:refs/heads/{BRANCH}", check=False)
+        r = _git(
+            "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=20",
+            "push", remote, f"{commit}:refs/heads/{BRANCH}",
+            check=False, timeout=NET_TIMEOUT,
+        )
         if r.returncode == 0:
             print(f"已提交 state：{commit[:8]} -> {remote}/{BRANCH}")
             return 0
